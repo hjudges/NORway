@@ -13,59 +13,9 @@
 # see file COPYING or http://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
 # *************************************************************************
 
-import serial, time, datetime, sys, struct
+from TeensySerial import TeensySerial
 
-class TeensySerialError(Exception):
-	pass
-
-class TeensySerial(object):
-	BUFSIZE = 32768
-
-	def __init__(self, port):
-		self.ser = serial.Serial(port, 9600, timeout=300, rtscts=False, dsrdtr=False, xonxoff=False, write_timeout=120)
-		if self.ser is None:
-			raise TeensySerialError("could not open serial %s")%port
-		self.ser.flushInput()
-		self.ser.flushOutput()
-		self.obuf = b""
-
-	def write(self, s):
-		if isinstance(s,int):
-			# This will fail if s in an integer greater than 0xFF
-			s = s.to_bytes()
-		elif isinstance(s, (tuple, list)):
-			s = bytes(s)
-
-		self.obuf += s
-		while len(self.obuf) > self.BUFSIZE:
-			self.ser.write(self.obuf[:self.BUFSIZE])
-			self.obuf = self.obuf[self.BUFSIZE:]
-
-	def flush(self):
-		if len(self.obuf):
-			self.ser.write(self.obuf)
-			self.ser.flush()
-			self.obuf = b""
-
-	def read(self, size):
-		self.flush()
-		data = self.ser.read(size)
-		return data
-
-	def readbyte(self):
-		data = self.read(1)
-		if data:
-			return data[0]
-		return 0
-
-	def close(self):
-		print("")
-		print("Closing serial device...")
-		if self.ser is None:
-			print("Device already closed.")
-		else:
-			self.ser.close()
-			print("Done.")
+import time, datetime, sys, struct
 
 class NORError(Exception):
 	pass
@@ -231,6 +181,14 @@ class NORFlasher(TeensySerial):
 		
 		if (self.MF_ID != 0xEC) and (self.MF_ID != 0x0) and (self.DEVICE_ID != 0x7e0601) and (self.DEVICE_ID != 0):
 			self.checkprotection()
+
+		# query the detected write-buffer size (firmware reads it from CFI)
+		self.write(0x00)
+		wbp = self.readbyte()
+		if wbp in (16, 32, 64):
+			print("NOR write buffer: %d words (%d bytes) - buffered writes use %d-word lines"%(wbp, wbp*2, wbp))
+		else:
+			print("NOR write buffer: not detected - using safe 16-word lines")
 
 		print()
 		#print("{0:15} {1}".format("STATUS_TRIST_N:", bool(state & STATUS_TRIST_N)))
@@ -512,8 +470,12 @@ class NORFlasher(TeensySerial):
 						elif (res == 86): #'V'
 							error_msg = "Verification error!"
 						else:
+							#DEBUG: drain Teensy WBP diagnostic packet
+							extra = self.read(4)
+							if len(extra) >= 3:
+								print("\nWBP debug packet: flags=0x%02x bus1=0x%02x bus2=0x%02x line=%d" % (res, extra[0], extra[1], extra[2]))
 							self.close()
-							raise NORError("Received unknown error! (Got 0x%02x)"%val)
+							raise NORError("Received unknown error! (Got 0x%02x)"%res)
 
 						self.reset = 1
 						self.udelay(40)
@@ -523,7 +485,7 @@ class NORFlasher(TeensySerial):
 
 					retries -= 1
 
-					if (res == 86):
+					if (res == 86) or (res == 84):	#'V' or 'T': retry this block
 						print("(%d. Retry) %s"%(self.RETRY_COUNT-retries, error_msg))
 					else:
 						break
@@ -548,7 +510,7 @@ class NORFlasher(TeensySerial):
 		ssize = self.getsectorsize(addr)
 		while len(data) >= ssize:
 			print("\r%d KB / %d KB"%((addr-start)//1024, datasize//1024), end="", flush=True)
-			self.program(addr/2, data[:ssize], wordmode, ubm, noverify)
+			self.program(addr//2, data[:ssize], wordmode, ubm, noverify)
 			addr += ssize
 			data = data[ssize:]
 			ssize = self.getsectorsize(addr)
