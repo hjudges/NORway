@@ -230,6 +230,13 @@ void put_data_u16(uint16_t data_to_output)
         (uint64_t)data_to_output << DATA_PIN_SHIFT);
     DELAY_40_NS();
     WE_LOW();
+
+    /*
+     * tWP (WE# pulse width low) is >= 35ns on the supported NOR
+     * chips. Without this delay the compiler inlines WE_LOW/WE_HIGH
+     * into back-to-back writes and the ~20ns pulse is ignored.
+     */
+    DELAY_40_NS();
     WE_HIGH();
 }
 
